@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 from copy import deepcopy
 from datetime import date
+from itertools import groupby
 from pathlib import Path
 
 from docx import Document
@@ -17,6 +18,7 @@ SECTIONS = ("时政学习", "晚自习", "早操", "宿舍卫生", "教室卫生
 MAJORS = ("机械", "机工", "智造", "成型", "型职贯", "机职贯")
 SHORT_MAJORS = {"型职": "型职贯", "机职": "机职贯"}
 ATTENDANCE_LABELS = ("全班未上早自习", "未发考勤班级")
+STUDY_ABSENCES = {"旷时政学习", "旷时政", "旷政治理论学习"}
 DOUBLE_SPACE = "  "
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "weekly.docx"
 
@@ -61,7 +63,7 @@ def name_token(name):
     return name
 
 
-def write_line(p, tokens, class_label_font=None):
+def write_line(p, tokens, class_label_font=None, compact_roster=False):
     # 16 磅正文可用约 25.9 个全角字。留出字体替换和标点压缩的余量。
     # 姓名是完整 token，行末放不下时，在姓名前插入 Word 软换行。
     used = 0
@@ -69,7 +71,7 @@ def write_line(p, tokens, class_label_font=None):
     def width_of(text):
         return sum(0.5 if c.isascii() and (c == " " or c.isdigit()) else 1 for c in text)
 
-    line_width = 24
+    line_width = 25 if compact_roster else 24
     if class_label_font is not None:
         (label, _), *tokens = tokens
         indent_chars = max(6, width_of(label) + 0.5)
@@ -88,15 +90,18 @@ def write_line(p, tokens, class_label_font=None):
             p.add_run(label + "\t")
         line_width -= indent_chars
 
+    # 标准图的纯名单首行放三个常规姓名，续行用足班名右侧的宽度。
+    available = min(11, line_width) if compact_roster else line_width
     for i, (s, atomic) in enumerate(tokens):
         for chunk in ([s] if atomic else s):
             width = width_of(chunk)
             if width > 24:
                 raise ValueError(f"单个姓名超过正文行宽，请核对：{s}")
-            if used and used + width > line_width and chunk != "；":
+            if used and used + width > available and chunk != "；":
                 p.add_run("".join(line).rstrip()).add_break()
                 line.clear()
                 used = 0
+                available = line_width
             if not used and chunk == " ":
                 continue
             line.append(chunk)
@@ -183,7 +188,7 @@ def separated(clauses, prefix=""):
     return tokens
 
 
-def section_lines(section, rows):
+def section_lines(section, rows, date_in_heading=False):
     if not rows:
         raise ValueError(f"{section} 空列表含义不明，已确认无问题请填“无”")
     normalized = []
@@ -234,12 +239,21 @@ def section_lines(section, rows):
     if section == "时政学习":
         for cls, items in grouped(rows, "class").items():
             clauses = []
-            for r in items:
-                if r.get("names"):
-                    prefix = r["issue"].rstrip("：:") + "："
-                    clauses.append(details([r], prefix, include_issue=False, include_date=True, include_room=True))
-                else:
-                    clauses.append(details([r], include_date=True, include_room=True))
+            # 逐人录入和整组录入的同一次旷课名单应使用相同的姓名间距。
+            def finding_key(r):
+                return (r["issue"].strip().rstrip("：:"), bool(r.get("names")), r.get("date"),
+                        r.get("period"), r.get("check"), r.get("room"), r.get("bed"))
+
+            for (issue, named, *_), batch in groupby(items, key=finding_key):
+                records = list(batch)
+                if named and issue in STUDY_ABSENCES:
+                    roster = dict(records[0], names=[n for r in records for n in r["names"]])
+                    clauses.append(details([roster], include_issue=False, include_date=not date_in_heading, include_room=True))
+                    continue
+                for r in records:
+                    prefix = issue + "：" if named else ""
+                    clauses.append(details([r], prefix, include_issue=not named,
+                                           include_date=not date_in_heading, include_room=True))
             yield separated(clauses, class_label(cls) + "：")
         return
     if section in ("宿舍卫生", "宿舍安全", "教室卫生"):
@@ -303,7 +317,7 @@ def build(data, folder):
     title.runs[0].text = f"第{week}周通报"
     signature_date.runs[0].text = f"{issued.year}年{issued.month}月{issued.day}日"
 
-    def insert(prototype, tokens, keep=False, hanging_class=False):
+    def insert(prototype, tokens, keep=False, hanging_class=False, compact_roster=False):
         element = deepcopy(prototype._p)
         element.attrib.pop(qn("w14:paraId"), None)
         anchor._p.addprevious(element)
@@ -311,7 +325,7 @@ def build(data, folder):
         p.clear()
         p.paragraph_format.keep_with_next = keep
         label_font = prototype.runs[0].font.size.pt if hanging_class else None
-        write_line(p, tokens, class_label_font=label_font)
+        write_line(p, tokens, class_label_font=label_font, compact_roster=compact_roster)
         for run in p.runs:
             run._r.insert(0, deepcopy(prototype.runs[0]._r.rPr))
 
@@ -325,10 +339,15 @@ def build(data, folder):
         if rows == "无":
             insert(head, [(section + "：无", False)])
             continue
-        insert(head, [(section + "：", False)], True)
-        for tokens in section_lines(section, rows):
+        dates = {r.get("date") for r in rows} if section == "时政学习" else set()
+        common_date = dates.pop() if len(dates) == 1 else None
+        title_text = f"{section}（{day(common_date)}）" if common_date else section
+        insert(head, [(title_text + "：", False)], True)
+        for tokens in section_lines(section, rows, date_in_heading=bool(common_date)):
             heading = len(tokens) == 1 and tokens[0][0].endswith("：")
-            insert(body, tokens, heading, hanging_class=section in ("时政学习", "早自习", "晚自习") and not heading)
+            pure_roster = section == "时政学习" and all(atomic or not s.strip() for s, atomic in tokens[1:])
+            insert(body, tokens, heading, hanging_class=section in ("时政学习", "早自习", "晚自习") and not heading,
+                   compact_roster=pure_roster)
     for p in (anchor, slots["{{明细}}"], slots["{{宿舍板块}}"], slots["{{固定行距明细}}"]):
         p._p.getparent().remove(p._p)
     output = folder / f"工程机械学院{grade}级第{week}周通报.docx"
