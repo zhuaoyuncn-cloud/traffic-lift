@@ -17,6 +17,7 @@ SECTIONS = ("时政学习", "晚自习", "早操", "宿舍卫生", "教室卫生
 MAJORS = ("机械", "机工", "智造", "成型", "型职贯", "机职贯")
 SHORT_MAJORS = {"型职": "型职贯", "机职": "机职贯"}
 ATTENDANCE_LABELS = ("全班未上早自习", "未发考勤班级")
+DOUBLE_SPACE = "  "
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "weekly.docx"
 
 
@@ -40,7 +41,7 @@ def class_key(value):
 
 
 def class_label(value):
-    return "、".join(("　".join(m) if len(m) == 2 else m) + n
+    return "、".join((DOUBLE_SPACE.join(m) if len(m) == 2 else m) + n
                     for m, n in map(class_parts, value.split("、")))
 
 
@@ -56,7 +57,7 @@ def name_token(name):
         raise ValueError("姓名不能为空")
     name = name.strip()
     if re.fullmatch(r"[\u3400-\u9fff]{2}", name):
-        name = "　".join(name)
+        name = DOUBLE_SPACE.join(name)
     return name
 
 
@@ -128,7 +129,8 @@ def details(rows, prefix="", include_issue=True, include_date=False, include_roo
             parts.append((r["issue"], False))
         for j, part in enumerate(parts):
             if i or j:
-                tokens.append((" ", False))
+                between_names = tokens[-1][1] and part[1]
+                tokens.append((DOUBLE_SPACE if between_names else " ", False))
             tokens.append(part)
     return tokens
 
@@ -255,8 +257,8 @@ def section_lines(section, rows):
                 elif section == "宿舍安全":
                     for r in records:
                         tokens = [(label + room, False)]
-                        for name in r.get("names", []):
-                            tokens.extend([(" ", False), (name_token(name), True)])
+                        for i, name in enumerate(r.get("names", [])):
+                            tokens.extend([(DOUBLE_SPACE if i else " ", False), (name_token(name), True)])
                         if r.get("bed"):
                             tokens.append((" " + r["bed"], False))
                         tokens.append((" " + r["issue"], False))
