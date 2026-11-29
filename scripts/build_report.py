@@ -15,6 +15,8 @@ from docx.text.paragraph import Paragraph
 
 SECTIONS = ("时政学习", "晚自习", "早操", "宿舍卫生", "教室卫生", "宿舍安全")
 MAJORS = ("机械", "机工", "智造", "成型", "型职贯", "机职贯")
+SHORT_MAJORS = {"型职": "型职贯", "机职": "机职贯"}
+ATTENDANCE_LABELS = ("全班未上早自习", "未发考勤班级")
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "weekly.docx"
 
 
@@ -28,13 +30,13 @@ def chinese_week(n):
 
 def class_parts(value):
     match = re.fullmatch(r"(\D+)(\d+)", re.sub(r"\s", "", value).removesuffix("班"))
-    if not match or match[1] not in MAJORS:
+    if not match or SHORT_MAJORS.get(match[1], match[1]) not in MAJORS:
         raise ValueError(f"请核对班级 {value!r}")
     return match.groups()
 
 
 def class_key(value):
-    return tuple((MAJORS.index(m), int(n)) for m, n in map(class_parts, value.split("、")))
+    return tuple((MAJORS.index(SHORT_MAJORS.get(m, m)), int(n)) for m, n in map(class_parts, value.split("、")))
 
 
 def class_label(value):
@@ -197,7 +199,7 @@ def section_lines(section, rows):
             shared_findings.add(finding)
         normalized.append(dict(r, **{"class": "、".join(classes)}))
     rows = sorted(normalized, key=lambda r: class_key(r["class"]))
-    if section == "晚自习":
+    if section in ("晚自习", "早自习"):
         batches = defaultdict(list)
         for r in rows:
             dt = r.get("date") or ""
@@ -206,6 +208,23 @@ def section_lines(section, rows):
             heading = day(dt) or period
             if heading or len(batches) > 1:
                 yield [((heading or "具体日期未注明") + "：", False)]
+            if section == "早自习":
+                for issue, findings in grouped(items, "issue").items():
+                    if issue in ATTENDANCE_LABELS and all(not any(r.get(k) for k in ("names", "bed", "room")) for r in findings):
+                        checks = defaultdict(list)
+                        for r in findings:
+                            checks[r.get("check")].append(r)
+                        for batch in checks.values():
+                            classes = sorted({cls for r in batch for cls in r["class"].split("、")}, key=class_key)
+                            yield [(issue + "：", False)] + [
+                                (cls + ("、" if i < len(classes) - 1 else ""), True)
+                                for i, cls in enumerate(classes)
+                            ]
+                    else:
+                        yield [(issue + "：", False)]
+                        for r in findings:
+                            yield details([r], class_label(r["class"]) + "：", include_issue=False, include_room=True)
+                continue
             for cls, records in grouped(items, "class").items():
                 clauses = (details([g], include_room=True) for g in evening_groups(records, bool(dt)))
                 yield separated(clauses, class_label(cls) + "：")
@@ -266,7 +285,11 @@ def build(data, folder):
     if not re.fullmatch(r"\d{2}|\d{4}", grade):
         raise ValueError("年级应为两位或四位阿拉伯数字")
     issued = date.fromisoformat(data["issued"])
-    if set(data["sections"]) != set(SECTIONS):
+    sections = set(data["sections"])
+    if "早自习" in sections and "section_order" in data:
+        if not sections.issubset((*SECTIONS, "早自习")):
+            raise ValueError("早自习样表含未识别的板块")
+    elif sections != set(SECTIONS):
         raise ValueError("六个板块必须齐全；缺表请先核实")
     doc = Document(TEMPLATE)
     slots = {p.text: p for p in doc.paragraphs if p.text.startswith("{{")}
@@ -289,11 +312,11 @@ def build(data, folder):
             run._r.insert(0, deepcopy(prototype.runs[0]._r.rPr))
 
     section_order = data.get("section_order", SECTIONS)
-    if len(section_order) != len(SECTIONS) or set(section_order) != set(SECTIONS):
-        raise ValueError("版式样表的板块顺序须完整列出六项，每项一次")
+    if len(section_order) != len(sections) or set(section_order) != sections:
+        raise ValueError("板块顺序须完整列出本次通报的板块，每项一次")
     for section in section_order:
         head = slots["{{宿舍板块}}"] if section in ("宿舍卫生", "宿舍安全") else anchor
-        body = slots["{{明细}}"] if section == "晚自习" else slots["{{固定行距明细}}"]
+        body = slots["{{明细}}"] if section in ("晚自习", "早自习") else slots["{{固定行距明细}}"]
         rows = data["sections"][section]
         if rows == "无":
             insert(head, [(section + "：无", False)])
@@ -301,7 +324,7 @@ def build(data, folder):
         insert(head, [(section + "：", False)], True)
         for tokens in section_lines(section, rows):
             heading = len(tokens) == 1 and tokens[0][0].endswith("：")
-            insert(body, tokens, heading, hanging_class=section == "晚自习" and not heading)
+            insert(body, tokens, heading, hanging_class=section in ("早自习", "晚自习") and not heading)
     for p in (anchor, slots["{{明细}}"], slots["{{宿舍板块}}"], slots["{{固定行距明细}}"]):
         p._p.getparent().remove(p._p)
     output = folder / f"工程机械学院{grade}级第{week}周通报.docx"
