@@ -230,13 +230,15 @@ def section_lines(section, rows):
                 yield separated(clauses, class_label(cls) + "：")
         return
     if section == "时政学习":
-        tokens = []
         for cls, items in grouped(rows, "class").items():
-            if tokens:
-                tokens.append(("；", False))
-            tokens.extend(separated((details([r], include_date=True, include_room=True) for r in items),
-                                    class_label(cls) + "："))
-        yield tokens
+            clauses = []
+            for r in items:
+                if r.get("names"):
+                    prefix = r["issue"].rstrip("：:") + "："
+                    clauses.append(details([r], prefix, include_issue=False, include_date=True, include_room=True))
+                else:
+                    clauses.append(details([r], include_date=True, include_room=True))
+            yield separated(clauses, class_label(cls) + "：")
         return
     if section in ("宿舍卫生", "宿舍安全", "教室卫生"):
         for cls, items in grouped(rows, "class").items():
@@ -324,7 +326,7 @@ def build(data, folder):
         insert(head, [(section + "：", False)], True)
         for tokens in section_lines(section, rows):
             heading = len(tokens) == 1 and tokens[0][0].endswith("：")
-            insert(body, tokens, heading, hanging_class=section in ("早自习", "晚自习") and not heading)
+            insert(body, tokens, heading, hanging_class=section in ("时政学习", "早自习", "晚自习") and not heading)
     for p in (anchor, slots["{{明细}}"], slots["{{宿舍板块}}"], slots["{{固定行距明细}}"]):
         p._p.getparent().remove(p._p)
     output = folder / f"工程机械学院{grade}级第{week}周通报.docx"
