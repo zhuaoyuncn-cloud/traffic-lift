@@ -18,7 +18,7 @@ SECTIONS = ("时政学习", "晚自习", "早操", "宿舍卫生", "教室卫生
 MAJORS = ("机械", "机工", "智造", "成型", "型职贯", "机职贯")
 SHORT_MAJORS = {"型职": "型职贯", "机职": "机职贯"}
 ATTENDANCE_LABELS = ("全班未上早自习", "未发考勤班级")
-STUDY_ABSENCES = {"旷时政学习", "旷时政", "旷政治理论学习"}
+STUDY_ABSENCES = {"旷", "旷时政学习", "旷时政", "旷政治学习", "旷政治理论学习"}
 DOUBLE_SPACE = "  "
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "weekly.docx"
 
@@ -250,6 +250,10 @@ def section_lines(section, rows, date_in_heading=False):
                     roster = dict(records[0], names=[n for r in records for n in r["names"]])
                     clauses.append(details([roster], include_issue=False, include_date=not date_in_heading, include_room=True))
                     continue
+                if not named:
+                    count = re.fullmatch(r"(旷.*?)\s*([0-9零〇一二两三四五六七八九十百千]+)\s*人", issue)
+                    if count and count[1] in STUDY_ABSENCES:
+                        records = [dict(r, issue=f"旷{count[2]}人") for r in records]
                 for r in records:
                     prefix = issue + "：" if named else ""
                     clauses.append(details([r], prefix, include_issue=not named,
