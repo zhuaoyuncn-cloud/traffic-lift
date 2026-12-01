@@ -7,8 +7,10 @@ from copy import deepcopy
 from datetime import date
 from itertools import groupby
 from pathlib import Path
+from unicodedata import east_asian_width
 
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
@@ -63,23 +65,20 @@ def name_token(name):
     return name
 
 
-def write_line(p, tokens, class_label_font=None, compact_roster=False):
-    # 16 磅正文可用约 25.9 个全角字。留出字体替换和标点压缩的余量。
-    # 姓名是完整 token，行末放不下时，在姓名前插入 Word 软换行。
-    used = 0
-    line = []
-    def width_of(text):
-        return sum(0.5 if c.isascii() and (c == " " or c.isdigit()) else 1 for c in text)
+def text_width(text):
+    # 模板仿宋的汉字占一字宽，半角空格、数字和拉丁字母占半字宽。
+    return sum(1 if east_asian_width(c) in ("F", "W", "A") else 0.5 for c in text)
 
-    line_width = 25 if compact_roster else 24
-    if class_label_font is not None:
+
+def write_line(p, tokens, body_width, font_size, hanging_class=False):
+    line_width = body_width / font_size
+    if hanging_class:
         (label, _), *tokens = tokens
-        indent_chars = max(6, width_of(label) + 0.5)
-        # 多班并列的标签过宽时独占首行，给名单留出足够宽度。
+        indent_chars = max(6, text_width(label) + 0.5)
         separate = indent_chars > line_width / 2
         if separate:
             indent_chars = 1
-        indent = Pt(indent_chars * class_label_font)
+        indent = Pt(indent_chars * font_size)
         fmt = p.paragraph_format
         fmt.left_indent = indent
         fmt.first_line_indent = -indent
@@ -90,32 +89,27 @@ def write_line(p, tokens, class_label_font=None, compact_roster=False):
             p.add_run(label + "\t")
         line_width -= indent_chars
 
-    # 标准图的纯名单首行放三个常规姓名，续行用足班名右侧的宽度。
-    available = min(11, line_width) if compact_roster else line_width
-    for i, (s, atomic) in enumerate(tokens):
-        for chunk in ([s] if atomic else s):
-            width = width_of(chunk)
-            if width > 24:
-                raise ValueError(f"单个姓名超过正文行宽，请核对：{s}")
-            if used and used + width > available and chunk != "；":
+    if not any(atomic for _, atomic in tokens):
+        p.add_run("".join(text for text, _ in tokens))
+        return
+
+    # 按正文区实际宽度给完整姓名、班号留位。整组问题可以在组内换行。
+    p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    used = 0
+    line = []
+    for text, atomic in tokens:
+        for chunk in ([text] if atomic else text):
+            width = text_width(chunk)
+            if atomic and width > line_width:
+                raise ValueError(f"姓名或班号超过可用行宽，请核对：{chunk}")
+            if used and used + width > line_width and chunk not in "；，。、：":
                 p.add_run("".join(line).rstrip()).add_break()
                 line.clear()
                 used = 0
-                available = line_width
             if not used and chunk == " ":
                 continue
             line.append(chunk)
             used += width
-        if s == "；":
-            next_width = 0
-            for j in range(i + 1, len(tokens)):
-                if tokens[j][0] == "；":
-                    break
-                next_width += width_of(tokens[j][0])
-            if used + next_width > line_width:
-                p.add_run("".join(line)).add_break()
-                line.clear()
-                used = 0
     p.add_run("".join(line))
 
 
@@ -321,15 +315,20 @@ def build(data, folder):
     title.runs[0].text = f"第{week}周通报"
     signature_date.runs[0].text = f"{issued.year}年{issued.month}月{issued.day}日"
 
-    def insert(prototype, tokens, keep=False, hanging_class=False, compact_roster=False):
+    page = doc.sections[0]
+    body_width = (page.page_width - page.left_margin - page.right_margin) / Pt(1)
+
+    def insert(prototype, tokens, keep=False, hanging_class=False):
         element = deepcopy(prototype._p)
         element.attrib.pop(qn("w14:paraId"), None)
         anchor._p.addprevious(element)
         p = Paragraph(element, anchor._parent)
         p.clear()
         p.paragraph_format.keep_with_next = keep
-        label_font = prototype.runs[0].font.size.pt if hanging_class else None
-        write_line(p, tokens, class_label_font=label_font, compact_roster=compact_roster)
+        p.paragraph_format.keep_together = False
+        p.paragraph_format.page_break_before = False
+        p.paragraph_format.widow_control = False
+        write_line(p, tokens, body_width, prototype.runs[0].font.size.pt, hanging_class)
         for run in p.runs:
             run._r.insert(0, deepcopy(prototype.runs[0]._r.rPr))
 
@@ -349,9 +348,7 @@ def build(data, folder):
         insert(head, [(title_text + "：", False)], True)
         for tokens in section_lines(section, rows, date_in_heading=bool(common_date)):
             heading = len(tokens) == 1 and tokens[0][0].endswith("：")
-            pure_roster = section == "时政学习" and all(atomic or not s.strip() for s, atomic in tokens[1:])
-            insert(body, tokens, heading, hanging_class=section in ("时政学习", "早自习", "晚自习") and not heading,
-                   compact_roster=pure_roster)
+            insert(body, tokens, heading, hanging_class=section in ("时政学习", "早自习", "晚自习") and not heading)
     for p in (anchor, slots["{{明细}}"], slots["{{宿舍板块}}"], slots["{{固定行距明细}}"]):
         p._p.getparent().remove(p._p)
     output = folder / f"工程机械学院{grade}级第{week}周通报.docx"
