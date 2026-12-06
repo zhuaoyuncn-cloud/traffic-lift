@@ -318,13 +318,13 @@ def build(data, folder):
     page = doc.sections[0]
     body_width = (page.page_width - page.left_margin - page.right_margin) / Pt(1)
 
-    def insert(prototype, tokens, keep=False, hanging_class=False):
+    def insert(prototype, tokens, hanging_class=False):
         element = deepcopy(prototype._p)
         element.attrib.pop(qn("w14:paraId"), None)
         anchor._p.addprevious(element)
         p = Paragraph(element, anchor._parent)
         p.clear()
-        p.paragraph_format.keep_with_next = keep
+        p.paragraph_format.keep_with_next = False
         p.paragraph_format.keep_together = False
         p.paragraph_format.page_break_before = False
         p.paragraph_format.widow_control = False
@@ -342,10 +342,10 @@ def build(data, folder):
         if rows == "无":
             insert(head, [(section + "：无", False)])
             continue
-        insert(head, [(section + "：", False)], True)
+        insert(head, [(section + "：", False)])
         for tokens in section_lines(section, rows):
             heading = len(tokens) == 1 and tokens[0][0].endswith("：")
-            insert(body, tokens, heading, hanging_class=section in ("时政学习", "早自习", "晚自习") and not heading)
+            insert(body, tokens, hanging_class=section in ("时政学习", "早自习", "晚自习") and not heading)
     for p in (anchor, slots["{{明细}}"], slots["{{宿舍板块}}"], slots["{{固定行距明细}}"]):
         p._p.getparent().remove(p._p)
     output = folder / f"工程机械学院{grade}级第{week}周通报.docx"
