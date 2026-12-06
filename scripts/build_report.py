@@ -182,7 +182,7 @@ def separated(clauses, prefix=""):
     return tokens
 
 
-def section_lines(section, rows, date_in_heading=False):
+def section_lines(section, rows):
     if not rows:
         raise ValueError(f"{section} 空列表含义不明，已确认无问题请填“无”")
     normalized = []
@@ -242,7 +242,7 @@ def section_lines(section, rows, date_in_heading=False):
                 records = list(batch)
                 if named and issue in STUDY_ABSENCES:
                     roster = dict(records[0], names=[n for r in records for n in r["names"]])
-                    clauses.append(details([roster], include_issue=False, include_date=not date_in_heading, include_room=True))
+                    clauses.append(details([roster], include_issue=False, include_date=True, include_room=True))
                     continue
                 if not named:
                     count = re.fullmatch(r"(旷.*?)\s*([0-9零〇一二两三四五六七八九十百千]+)\s*人", issue)
@@ -251,7 +251,7 @@ def section_lines(section, rows, date_in_heading=False):
                 for r in records:
                     prefix = issue + "：" if named else ""
                     clauses.append(details([r], prefix, include_issue=not named,
-                                           include_date=not date_in_heading, include_room=True))
+                                           include_date=True, include_room=True))
             yield separated(clauses, class_label(cls) + "：")
         return
     if section in ("宿舍卫生", "宿舍安全", "教室卫生"):
@@ -342,11 +342,8 @@ def build(data, folder):
         if rows == "无":
             insert(head, [(section + "：无", False)])
             continue
-        dates = {r.get("date") for r in rows} if section == "时政学习" else set()
-        common_date = dates.pop() if len(dates) == 1 else None
-        title_text = f"{section}（{day(common_date)}）" if common_date else section
-        insert(head, [(title_text + "：", False)], True)
-        for tokens in section_lines(section, rows, date_in_heading=bool(common_date)):
+        insert(head, [(section + "：", False)], True)
+        for tokens in section_lines(section, rows):
             heading = len(tokens) == 1 and tokens[0][0].endswith("：")
             insert(body, tokens, heading, hanging_class=section in ("时政学习", "早自习", "晚自习") and not heading)
     for p in (anchor, slots["{{明细}}"], slots["{{宿舍板块}}"], slots["{{固定行距明细}}"]):
